@@ -10,8 +10,9 @@
 // object and the application hands its keys to the gate's renderer as they are.
 //
 // The gate's answer goes through a branch. The declared refresh value (the
-// binding's `params.refreshValue`) leads back to the fetch step, so the lists
-// are read again. Every other string answer goes on to the recipient fetch,
+// list-picker binding's `params.refreshValue`, "refresh"; the email artifacts
+// package declares that binding and ships the step's component) leads back to
+// the fetch step, so the lists are read again. Every other string answer goes on to the recipient fetch,
 // whose own prompt refuses an answer that is not a JSON object, and a scope
 // that is not a list scope with list ids. How the runtime branches on an
 // answer that is not a string is not read in this repository.
@@ -31,11 +32,10 @@ import path from "node:path";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => JSON.parse(readFileSync(path.join(root, rel), "utf8"));
 const oas = read("cinatra/oas.json");
-const pkg = read("package.json");
 
 const refs = oas.$referenced_components ?? {};
-const LIST_PICKER_ID = "@cinatra-ai/email-outreach-agent:list-picker";
-const binding = (pkg.cinatra?.fieldRenderers ?? []).find((r) => r.id === LIST_PICKER_ID);
+// The refresh value the list-picker binding declares in the email artifacts package.
+const REFRESH_VALUE = "refresh";
 
 const FETCH = "fetch_lists";
 const EMIT = "emit_lists";
@@ -318,8 +318,7 @@ test("the output step's message reads only what the fetch step hands it", () => 
 // ---------------------------------------------------------------------------
 
 test("the declared refresh value re-enters the fetch step", () => {
-  const refresh = binding?.params?.refreshValue;
-  assert.equal(refresh, "refresh");
+  const refresh = REFRESH_VALUE;
   assert.deepEqual(successors(GATE), [BRANCH], "the gate's answer does not go through the branch");
   const branch = refs[BRANCH];
   assert.equal(branch?.component_type, "BranchingNode");

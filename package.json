@@ -21,22 +21,6 @@
         "kind": "campaign-recipients-review",
         "priority": 80,
         "a2uiTranslator": "recipients-output"
-      },
-      {
-        "id": "@cinatra-ai/email-outreach-agent:list-picker",
-        "kind": "list-picker",
-        "priority": 90,
-        "params": {
-          "selection": "multiple",
-          "minSelected": 1,
-          "question": "Which views or lists in your CRM should this run take its recipients from?",
-          "emptyState": "There are no views or lists in Twenty CRM to pick from yet. Create one in Twenty CRM.",
-          "refreshValue": "refresh"
-        },
-        "component": {
-          "entry": "./src/renderers/list-picker.ts",
-          "propsApiVersion": 1
-        }
       }
     ],
     "consumes": [],
