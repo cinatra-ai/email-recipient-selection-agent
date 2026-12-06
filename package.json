@@ -20,6 +20,7 @@
         "id": "@cinatra-ai/email-recipient-selection-agent:output",
         "kind": "campaign-recipients-review",
         "priority": 80,
+        "midRunHitl": true,
         "a2uiTranslator": "recipients-output"
       }
     ],

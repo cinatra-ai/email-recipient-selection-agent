@@ -31,3 +31,14 @@ test("the flow still names the binding for its account scope gate", () => {
   assert.ok(text.includes(`"renderer":"${LIST_PICKER_ID}"`), "no gate step names the list step's binding");
   assert.ok(text.includes(`"accountScope":"${LIST_PICKER_ID}"`), "the gate does not draw accountScope with the binding");
 });
+
+// The generate step's own binding declares itself a mid-run review, so the
+// platform reads the flag and does not guess it from the end of the binding id.
+const OUTPUT_ID = "@cinatra-ai/email-recipient-selection-agent:output";
+
+test("the generate step draws the output binding, and the binding declares midRunHitl", () => {
+  assert.equal(oas.$referenced_components.generate.metadata.cinatra.renderer, OUTPUT_ID);
+  const entries = (pkg.cinatra?.fieldRenderers ?? []).filter((r) => r.id === OUTPUT_ID);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].midRunHitl, true);
+});
