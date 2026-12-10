@@ -14,21 +14,26 @@
 // carries, with equal scalar values. Extra keys and extra entries are allowed:
 // this flow keeps its own apply step, its closing sentence and its end, which
 // hands on the reviewed count. It also reads the CRM's lists before its
-// account-scope gate and branches on the gate's answer, so three control edges
-// of the copy are replaced by named roads (REPLACED_CONTROL_EDGES below) until
-// the outreach pack re-embeds this flow.
+// account-scope gate, so two control edges of the copy are replaced by named
+// roads (REPLACED_CONTROL_EDGES below).
+//
+// The account-scope gate is the list step, which this flow declares as a
+// choice the application draws from data (cinatra-ai/cinatra#5291). The
+// application admits a choice only on a gate of the root flow, never on a gate
+// of an embedded copy, so the copy keeps its own way of drawing that step: its
+// gate's metadata.cinatra.inputRenderers is not compared (SCOPE_GATE_OWN_KEYS
+// below), and this flow must not carry it.
 //
 // The generate step's prompt texts are compared like every other value, with
-// three named exemptions. This flow keeps its recipient limit, one paragraph of
-// its system text (RECIPIENT_LIMIT below), and its rule for an answer that is
-// not a JSON object, one sentence directly after Step 1 parses the answer
-// (UNPARSED_SCOPE_RULE below; the gate's answer goes through a branch here,
-// so a near miss of the refresh value reaches the recipient fetch). Each is
-// taken out of this flow's system text by its exact text before the
-// comparison. Its two save rules name an exception for the error JSONs of
-// Step 1 and of the recipient limit (SAVE_RULES below); each is put back to
-// the copy's exact sentence before the comparison. Any other difference in the
-// prompt still fails.
+// named exemptions. This flow keeps its recipient limit, one paragraph of its
+// system text (RECIPIENT_LIMIT below), which is taken out by its exact text
+// before the comparison. Its Step 1 reads the list step's choice answer, so
+// its whole Step 1 paragraph stands in for the copy's Step 1 paragraph, and
+// its one sentence that names the lists by the picked titles as well
+// (NAME_RULE below) is put back to the copy's sentence. Its two save rules
+// name an exception for the error JSONs of Step 1 and of the recipient limit
+// (SAVE_RULES below); each is put back to the copy's exact sentence before the
+// comparison. Any other difference in the prompt still fails.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -74,14 +79,17 @@ const RECIPIENT_LIMIT =
 /** The paragraph of the copy's prompt that the recipient limit stands before. */
 const LIMIT_BEFORE = "Step 5 — CRITICAL:";
 
-/** This flow's rule for an answer that is not a JSON object: one sentence. */
-const UNPARSED_SCOPE_RULE =
-  "If accountScope does not parse as JSON, or parses to anything but a JSON object (for example an empty answer, " +
-  'a bare word such as Refresh, null or an array), return {"error":"unsupported_account_scope","scopeType":"unparsed",' +
-  '"summary":"Only list-sourced recipient selection is supported; pick a saved CRM list."} and call no tool. ';
+/** This flow's naming rule for the resolved lists, with the copy's text it replaces. */
+const NAME_RULE = [
+  "the ids that resolved and their result.name values (the id's title from selectedListTitles when result.name is not a non-empty string), both in the ticked order",
+  "the ids that resolved and their result.name values, both in the ticked order",
+];
 
-/** The sentence of the copy's prompt that the unparsed-scope rule stands after. */
-const UNPARSED_AFTER = "Step 1: Parse accountScope as JSON. ";
+/** The copy's scope gate keys this flow does not carry: the copy's own way of drawing the list step. */
+const SCOPE_GATE_OWN_KEYS = ["inputRenderers"];
+
+/** The paragraph of a system text that starts with "Step 1:", or undefined. */
+const step1Of = (system) => system.split("\n\n").find((p) => p.startsWith("Step 1:"));
 
 /**
  * This flow's two save rules, each with the copy's sentence it replaces. They
@@ -113,17 +121,15 @@ function generateWithoutOwnRules(step, missing) {
     missing.push(`the recipient limit sentences do not stand directly before ${LIMIT_BEFORE}`);
     return step;
   }
-  const rest = parts.join("").split(UNPARSED_SCOPE_RULE);
-  if (rest.length !== 2) {
-    missing.push("the unparsed-scope rule is not there exactly once");
+  let compared = parts.join("");
+  const ownStep1 = step1Of(compared);
+  const copyStep1 = step1Of(String(copyRefs.generate?.data?.system ?? ""));
+  if (ownStep1 === undefined || copyStep1 === undefined || compared.split(ownStep1).length !== 2) {
+    missing.push("a Step 1 paragraph is not there exactly once");
     return step;
   }
-  if (!rest[0].endsWith(UNPARSED_AFTER)) {
-    missing.push(`the unparsed-scope rule does not stand directly after ${JSON.stringify(UNPARSED_AFTER)}`);
-    return step;
-  }
-  let compared = rest.join("");
-  for (const [own, copied] of SAVE_RULES) {
+  compared = compared.split(ownStep1).join(copyStep1);
+  for (const [own, copied] of [NAME_RULE, ...SAVE_RULES]) {
     const pieces = compared.split(own);
     if (pieces.length !== 2) {
       missing.push(`the save rule ${JSON.stringify(own)} is not there exactly once`);
@@ -188,6 +194,19 @@ const controlEdgesOf = (flow) =>
     ),
   );
 
+/** The copy's scope gate without the keys that draw the list step its own way. */
+function withoutOwnScopeKeys(gate) {
+  const cinatra = { ...(gate?.metadata?.cinatra ?? {}) };
+  for (const key of SCOPE_GATE_OWN_KEYS) delete cinatra[key];
+  return { ...gate, metadata: { ...gate?.metadata, cinatra } };
+}
+
+test("(7) the list step is drawn from its choice here, not by the copy's own keys", () => {
+  const cinatra = refs.scope_gate?.metadata?.cinatra ?? {};
+  for (const key of SCOPE_GATE_OWN_KEYS) assert.equal(Object.hasOwn(cinatra, key), false, `the scope gate carries ${key}`);
+  assert.ok(cinatra.choice, "the scope gate declares no choice");
+});
+
 test("(7) every step of the embedded copy is a step of this flow, carrying all it carries", () => {
   const listed = new Set((oas.nodes ?? []).map((n) => n.$component_ref));
   const missing = [];
@@ -198,7 +217,7 @@ test("(7) every step of the embedded copy is a step of this flow, carrying all i
       continue;
     }
     const step = id === "generate" ? generateWithoutOwnRules(refs[id], missing) : refs[id];
-    contains(step, copyRefs[id], id, missing);
+    contains(step, id === "scope_gate" ? withoutOwnScopeKeys(copyRefs[id]) : copyRefs[id], id, missing);
   }
   assert.deepEqual(missing, [], "this flow lacks what the embedded copy carries: " + missing.join("; "));
 });
@@ -232,14 +251,13 @@ const REPLACED_CONTROL_EDGES = {
   // its own apply step, closing sentence and end.
   "approval_gate -> end": ["approval_gate -> apply"],
   // This flow reads the CRM's lists before the account-scope gate and hands
-  // them to the gate as its content (cinatra-ai/cinatra#3562).
-  "start -> scope_gate": ["start -> fetch_lists", "fetch_lists -> emit_lists", "emit_lists -> scope_gate"],
-  // The gate's answer goes through a branch: the declared refresh value reads
-  // the lists again, every other answer goes on to the recipient fetch.
-  "scope_gate -> generate": [
-    "scope_gate -> scope_branch",
-    "scope_branch[default] -> generate",
-    "scope_branch[refresh] -> fetch_lists",
+  // them to the gate as the rows of its choice; a read that is not ok ends the
+  // run with a stated sentence instead (cinatra-ai/cinatra#5291).
+  "start -> scope_gate": [
+    "start -> fetch_lists",
+    "fetch_lists -> read_branch",
+    "read_branch[ok] -> scope_gate",
+    "read_branch[default] -> lists_refuse",
   ],
 };
 

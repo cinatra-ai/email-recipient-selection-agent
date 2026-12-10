@@ -7,8 +7,8 @@
 //
 // (10) The run stops for the person twice — the scope pick and the recipient
 // review — and both pauses are declared: each is an input step carrying the
-// approval flag, the flow names both renderers, and the manifest claims the
-// gates its flow has.
+// approval flag, the scope pause declares its choice, the flow names the
+// review's renderer, and the manifest claims the gates its flow has.
 //
 // (19) A run that ends closes with a plain sentence — how many recipients were
 // confirmed, or that none were because the list gave nothing or every
@@ -82,10 +82,10 @@ test("(8) the campaign id is plumbing: hidden, not required", () => {
 test("(10) its two pauses, the scope and the recipient review, are declared and exist", () => {
   const pauses = nodesOfType("InputMessageNode");
   assert.deepEqual(pauses.map((n) => n.id).sort(), ["approval_gate", "scope_gate"]);
-  assert.deepEqual(oas.metadata.cinatra.hitlScreens, [
-    refs.scope_gate.metadata.cinatra.renderer,
-    refs.approval_gate.metadata.cinatra.renderer,
-  ]);
+  // The scope pause is drawn by the application from its declared choice, so
+  // only the recipient review names a screen.
+  assert.ok(refs.scope_gate.metadata.cinatra.choice, "the scope pause declares no choice");
+  assert.deepEqual(oas.metadata.cinatra.hitlScreens, [refs.approval_gate.metadata.cinatra.renderer]);
   for (const gate of pauses) {
     assert.equal(gate.metadata?.cinatra?.requiresApproval, true, `the "${gate.id}" pause is not declared as a pause`);
   }
