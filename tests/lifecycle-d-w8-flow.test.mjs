@@ -7,8 +7,8 @@
 //
 // (10) The run stops for the person twice — the scope pick and the recipient
 // review — and both pauses are declared: each is an input step carrying the
-// approval flag, the scope pause declares its choice, the flow names the
-// review's renderer, and the manifest claims the gates its flow has.
+// approval flag, both pauses declare their choices, the flow names no
+// screen, and the manifest claims the gates its flow has.
 //
 // (19) A run that ends closes with a plain sentence — how many recipients were
 // confirmed, or that none were because the list gave nothing or every
@@ -82,10 +82,11 @@ test("(8) the campaign id is plumbing: hidden, not required", () => {
 test("(10) its two pauses, the scope and the recipient review, are declared and exist", () => {
   const pauses = nodesOfType("InputMessageNode");
   assert.deepEqual(pauses.map((n) => n.id).sort(), ["approval_gate", "scope_gate"]);
-  // The scope pause is drawn by the application from its declared choice, so
-  // only the recipient review names a screen.
+  // Both pauses are drawn by the application from their declared choices, so
+  // the flow names no screen.
   assert.ok(refs.scope_gate.metadata.cinatra.choice, "the scope pause declares no choice");
-  assert.deepEqual(oas.metadata.cinatra.hitlScreens, [refs.approval_gate.metadata.cinatra.renderer]);
+  assert.ok(refs.approval_gate.metadata.cinatra.choice, "the review pause declares no choice");
+  assert.equal(Object.hasOwn(oas.metadata.cinatra, "hitlScreens"), false, "the flow still names a screen");
   for (const gate of pauses) {
     assert.equal(gate.metadata?.cinatra?.requiresApproval, true, `the "${gate.id}" pause is not declared as a pause`);
   }
@@ -117,7 +118,8 @@ test("(19) an empty or failed selection ends in plain language", () => {
   const message = String(summary.message ?? "");
   assert.equal(
     message,
-    "{# pyagentspec-input-hint (do not remove): {{ recipientCount }} {{ proposedCount }} #}" +
+    "{# pyagentspec-input-hint (do not remove): {{ recipientCount }} {{ proposedCount }} {{ overCount }} {{ reviewCap }} #}" +
+      "{% if overCount %}This list has {{ overCount }} recipients. The step to leave recipients out is offered for up to {{ reviewCap }}. {% endif %}" +
       "{% if not recipientCount and not proposedCount %}No recipients were selected: the list you picked could not be read, " +
       "was larger than the recipient limit, or held no contact with a name and a company, so nothing was added to the campaign." +
       "{% elif not recipientCount %}No recipients were confirmed: all {{ proposedCount }} proposed recipients were removed in the review." +
@@ -134,8 +136,10 @@ test("(19) an empty or failed selection ends in plain language", () => {
   assert.deepEqual(summary.inputs, [
     { title: "recipientCount", type: "integer", default: 0 },
     { title: "proposedCount", type: "integer", default: 0 },
+    { title: "overCount", type: "integer", default: 0 },
+    { title: "reviewCap", type: "integer", default: 0 },
   ]);
-  assert.equal(countDataEdges("apply.reviewedCount", "selection_summary.recipientCount"), 1);
+  assert.equal(countDataEdges("apply_pick.keptCount", "selection_summary.recipientCount"), 1);
   assert.equal(countDataEdges("generate.recipientCount", "selection_summary.proposedCount"), 1);
 });
 

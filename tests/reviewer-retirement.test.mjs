@@ -10,18 +10,17 @@
 // they are assembled from parts below — so the ratchet can scan every tracked
 // file INCLUDING itself without tripping on its own documentation.
 //
-// The second half is the important half. This flow's "Review and approve" gate is
-// NOT a review-agent invocation — it is the flow's OWN re-entrant, editing-heavy
-// HITL gate (pack-served renderer, cinatra#1960), and it is the operator's only
-// opportunity to drop recipients before the reviewed selection is finalized. (The
-// generated pool is written to the run's own objects store BEFORE the gate by
-// design; what the gate holds back is the REVIEWED update, which is the set every
-// downstream stage reads.) Core's async effects-gated hold does not cover it — the
-// protected write is LOCAL, a destination-class `none` objects update, so there is
-// no external effect to hold — so the hold has to stay exactly where it is. A
-// future cleanup that
-// deletes the gate "because core reviews now" would silently remove the operator's
-// approve/reject opportunity; these assertions fail loudly instead.
+// The second half is the important half. This flow's recipient review gate is
+// NOT a review-agent invocation — it is the flow's OWN gate, a declared choice
+// the application draws from data (cinatra-ai/cinatra#5291), and it is the
+// operator's only opportunity to drop recipients before the reviewed selection is
+// finalized. (The generated pool is written to the run's own objects store BEFORE
+// the gate by design; what the gate holds back is the REVIEWED update, which is the
+// set every downstream stage reads.) Core's async effects-gated hold does not cover
+// it — the protected write is LOCAL, an objects update of the run's own list, so
+// there is no external effect to hold — so the hold has to stay exactly where it
+// is. A future cleanup that deletes the gate "because core reviews now" would
+// silently remove the operator's say; these assertions fail loudly instead.
 //
 // Zero-dependency by design: this repo declares no host-internal @cinatra-ai/*
 // peers, so its standalone CI runs the full install + test path with nothing on
@@ -124,8 +123,9 @@ test("no a2ui surface id sits in a review agent's namespace", () => {
 test("hitlScreens names exactly the renderers this flow's own nodes declare", () => {
   // A gate's renderer is a screen the operator sees, so the renderers this flow's
   // input steps declare and the advertised-screen set have to be the same set, in
-  // both directions. The generate step's output renderer is not a gate.
-  const screens = oas.metadata.cinatra.hitlScreens;
+  // both directions. The generate step's output renderer is not a gate. Both
+  // gates are declared choices the application draws, so the set is empty.
+  const screens = oas.metadata.cinatra.hitlScreens ?? [];
   const rendered = Object.values(oas.$referenced_components)
     .filter((n) => n?.component_type === "InputMessageNode")
     .map((n) => n?.metadata?.cinatra?.renderer)
@@ -144,21 +144,18 @@ test("hitlScreens names exactly the renderers this flow's own nodes declare", ()
 // so the flow's own gate IS the hold.
 // ---------------------------------------------------------------------------
 
-test("the operator's approve/reject gate survives", () => {
+test("the operator's review gate survives", () => {
   const gate = oas.$referenced_components.approval_gate;
   assert.ok(gate, "approval_gate must exist — it is the operator's only say");
   assert.equal(gate.component_type, "InputMessageNode");
   assert.equal(gate.metadata.cinatra.requiresApproval, true);
   assert.equal(gate.metadata.cinatra.riskClass, "read_only");
-  // Self-namespaced, and pinned to the EXACT id: a namespace-only check would let
-  // a typo'd or nonexistent renderer through, and the gate would render nothing.
-  assert.equal(
-    gate.metadata.cinatra.renderer,
-    `${manifest.name}:campaign-recipients-review`,
-  );
-  // Editing-heavy: the gate is fed the generated set and returns the operator's
-  // response, which is what the persist step consumes.
-  assert.ok(gate.inputs.some((i) => i.title === "confirmedRecipients"));
+  // The application draws the gate from its declared choice; no renderer is named.
+  assert.equal(Object.hasOwn(gate.metadata.cinatra, "renderer"), false);
+  assert.equal(gate.metadata.cinatra.choice?.rowsFrom, "rows");
+  // The gate is fed the rows of the generated set and returns the operator's
+  // answer, which is what the persist steps consume.
+  assert.ok(gate.inputs.some((i) => i.title === "rows"));
   assert.ok(gate.outputs.some((o) => o.title === "userResponse"));
 });
 
@@ -168,19 +165,23 @@ test("the gate still holds the run between generation and persistence", () => {
     e.to_node.$component_ref,
   ]);
   const edge = (from, to) => edges.some(([f, t]) => f === from && t === to);
-  assert.ok(edge("generate", "approval_gate"), "generation must reach the gate");
-  assert.ok(edge("approval_gate", "apply"), "persistence must sit behind the gate");
+  assert.ok(edge("review_rows_branch", "approval_gate"), "generation must reach the gate");
+  assert.ok(edge("approval_gate", "apply_wrap"), "persistence must sit behind the gate");
 
-  // REACHABILITY, not just the direct edge: delete the gate from the graph and
-  // `apply` must become unreachable from `generate`. A future refactor that routes
-  // around the gate through any number of intermediate nodes fails here.
-  const reachableWithoutGate = () => {
+  // REACHABILITY, not just the direct edge. A list with no contact to offer, or
+  // with more than the review offers, goes on without the review; on that road
+  // the check of the answer (apply_pick) answers unchanged, so nothing is
+  // written (tests/recipients-review-choice.test.mjs). So: delete the gate AND
+  // that check from the graph, and `apply` must become unreachable from
+  // `generate`. A future refactor that routes around both through any number of
+  // intermediate nodes fails here.
+  const reachableWithout = (removed) => {
     const seen = new Set(["generate"]);
     const queue = ["generate"];
     while (queue.length > 0) {
       const node = queue.shift();
       for (const [f, t] of edges) {
-        if (f !== node || t === "approval_gate" || seen.has(t)) continue;
+        if (f !== node || removed.includes(t) || seen.has(t)) continue;
         seen.add(t);
         queue.push(t);
       }
@@ -188,20 +189,20 @@ test("the gate still holds the run between generation and persistence", () => {
     return seen;
   };
   assert.equal(
-    reachableWithoutGate().has("apply"),
+    reachableWithout(["approval_gate", "apply_pick"]).has("apply"),
     false,
-    "no path may reach persistence from generation without passing the approval gate",
+    "no path may reach persistence from generation without passing the approval gate or the answer's check",
   );
 
-  // The persist step is driven by the gate's own ANSWER, so it cannot run on an
-  // unanswered gate: the gate's userResponse — the operator's removals — is what
-  // arrives as the resume payload.
+  // The persist steps are driven by the gate's own ANSWER, so they cannot run on
+  // an unanswered gate: the gate's userResponse — the ticked recipients — is what
+  // the removal check reads.
   const wired = oas.data_flow_connections.some(
     (d) =>
       d.source_node.$component_ref === "approval_gate" &&
       d.source_output === "userResponse" &&
-      d.destination_node.$component_ref === "apply" &&
-      d.destination_input === "resumePayload",
+      d.destination_node.$component_ref === "apply_wrap" &&
+      d.destination_input === "userResponse",
   );
-  assert.ok(wired, "apply must consume the gate's userResponse as its resume payload");
+  assert.ok(wired, "the removal check must consume the gate's userResponse");
 });
