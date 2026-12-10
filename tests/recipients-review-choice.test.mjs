@@ -1,0 +1,404 @@
+// The recipient review is a declared choice, and generic steps apply it
+// (cinatra-ai/cinatra#5291).
+//
+// The review gate carries `metadata.cinatra.choice`: the application reads its
+// rows from the gate input the choice names and draws the question, the rows
+// and the submit button itself. The rows come from the list generate saved:
+// the host's objects_read reads it through the reference generate hands on, and
+// a jq check builds one row per contact. After the review, a jq check keeps
+// every recipient that was not ticked and the host's objects_update writes the
+// kept recipients onto the SAME list object, so every later reader of that
+// reference reads the reviewed list. No step calls a tool of its own.
+//
+// The stored rows carry no id of their own (generate's Step 4 builds
+// { contactId, name, title, email, accountId, accountName }), so a row is
+// offered by its contactId. A row without a contact is kept and not offered; a
+// contact on several rows is offered once, and leaving it out removes all its
+// rows. A list with more contacts than the choice screen draws goes on without
+// the review, keeping everyone, and the closing sentence says so. Only a list
+// that cannot be read ends the run.
+//
+// The jq programs are run with the jq command line tool, as the runtime's
+// extract step runs them: an output whose program answers null or fails keeps
+// its declared default.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const oas = JSON.parse(readFileSync(join(root, "cinatra/oas.json"), "utf8"));
+const refs = oas.$referenced_components ?? {};
+const GATE = "approval_gate";
+const gate = refs[GATE];
+const choice = gate?.metadata?.cinatra?.choice;
+
+const CHOICE_KEYS = ["rowsFrom", "selection", "minSelected", "question", "submitLabel", "emptyText", "errorText"];
+const RECIPIENTS_TYPE = "@cinatra-ai/campaigns:recipients";
+/** The row bound of the application's choice screen (cinatra packages/agent-ui-protocol/src/a2ui-surface-reader.ts, `items`). */
+const ROW_CAP = 200;
+
+const SENTENCES = Object.freeze({
+  unread: "The recipient list of this run could not be read, so no recipients were confirmed.",
+  listGone: "The recipient list of this run could not be read again, so no recipient was left out and no recipients were confirmed.",
+  answerUnread: "The answer at the recipient review could not be read, so no recipient was left out and no recipients were confirmed.",
+  notOffered: "The answer at the recipient review names a recipient that was not offered, so no recipient was left out and no recipients were confirmed.",
+});
+
+// ---- the runner of the template and extract steps ----
+
+const TEMPLATE_SLOT = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*tojson\s*\|\s*replace\('`',\s*'\\\\u0060'\)\s*\}\}/g;
+
+/** Jinja's `tojson` (htmlsafe_json_dumps): JSON with <, >, & and ' as \u escapes. */
+const jinjaToJson = (value) =>
+  JSON.stringify(value ?? null).replace(/[<>&']/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+
+function renderTemplate(step, inputs) {
+  if (/\{\{|\{%|\{#/.test(step.template.replace(TEMPLATE_SLOT, ""))) {
+    throw new Error(`${step.id}: a template form this test does not render`);
+  }
+  return step.template.replace(TEMPLATE_SLOT, (_, name) => {
+    if (!Object.hasOwn(inputs, name)) throw new Error(`${step.id}: the slot ${name} has no input`);
+    return jinjaToJson(inputs[name]).replace(/`/g, "\\u0060");
+  });
+}
+
+function jq(program, text) {
+  try {
+    return JSON.parse(execFileSync("jq", ["-c", program], {
+      input: text, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+function extract(step, text) {
+  assert.equal(text.includes("```"), false, `${step.id} is given no code fence`);
+  JSON.parse(text);
+  const outputs = {};
+  for (const output of step.outputs) {
+    const answer = jq(step.output_values[output.title], text);
+    outputs[output.title] = answer === null ? output.default : answer;
+  }
+  return outputs;
+}
+
+const reviewRef = (confirmedRecipientsRef) =>
+  extract(refs.review_ref, renderTemplate(refs.review_ref_wrap, { confirmedRecipientsRef }));
+const reviewRows = (type, data) => extract(refs.review_rows, renderTemplate(refs.review_rows_wrap, { type, data }));
+const applyPick = (data, userResponse, review = "ok") =>
+  extract(refs.apply_pick, renderTemplate(refs.apply_wrap, { data, review, userResponse }));
+
+/** The branch a BranchingNode takes for a value. */
+const branchOf = (step, value) => (Object.hasOwn(step.mapping, value) ? step.mapping[value] : "default");
+
+const controlEdges = (oas.control_flow_connections ?? []).map((e) => ({
+  from: e.from_node.$component_ref,
+  branch: e.from_branch ?? null,
+  to: e.to_node.$component_ref,
+}));
+const nextOf = (from, branch = null) =>
+  controlEdges.filter((e) => e.from === from && e.branch === branch).map((e) => e.to);
+const dataEdge = (from, output, to, input) =>
+  (oas.data_flow_connections ?? []).filter(
+    (e) =>
+      e.source_node.$component_ref === from &&
+      e.source_output === output &&
+      e.destination_node.$component_ref === to &&
+      e.destination_input === input,
+  ).length;
+
+/** The closing sentence as the runtime renders it, for the forms its template uses. */
+function renderSummary(values) {
+  let text = refs.selection_summary.message.replace(/\{#[\s\S]*?#\}/g, "");
+  const truthy = (name) => Boolean(values[name]);
+  // {% if a %}X{% endif %} and {% if not a and not b %}X{% elif not a %}Y{% else %}Z{% endif %}
+  text = text.replace(/\{% if (\w+) %\}([\s\S]*?)\{% endif %\}/, (_, name, body) => (truthy(name) ? body : ""));
+  text = text.replace(
+    /\{% if not (\w+) and not (\w+) %\}([\s\S]*?)\{% elif not (\w+) %\}([\s\S]*?)\{% else %\}([\s\S]*?)\{% endif %\}/,
+    (_, a, b, first, c, second, third) => (!truthy(a) && !truthy(b) ? first : !truthy(c) ? second : third),
+  );
+  assert.equal(/\{%/.test(text), false, "a template form this test does not render");
+  return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, name) => String(values[name]));
+}
+
+const recipient = (contactId, extra = {}) => ({
+  contactId,
+  name: `Name ${contactId}`,
+  title: "CTO",
+  email: `${contactId}@example.com`,
+  accountId: `acc-${contactId}`,
+  accountName: `Company ${contactId}`,
+  ...extra,
+});
+const listData = (rows) => ({
+  cinatra_agent_run_id: "run-1",
+  confirmedRecipients: rows,
+  recipientCount: rows.length,
+  sourceListId: "list-1",
+  sourceListName: "Prospects",
+});
+const answer = (...ids) => JSON.stringify({ selected: ids.map((id) => ({ id, title: `Name ${id}` })) });
+
+// ---- the declaration ----
+
+test("the review declares a choice with exactly the keys the application reads", () => {
+  assert.ok(choice && typeof choice === "object" && !Array.isArray(choice), "the gate declares no choice");
+  assert.deepEqual(Object.keys(choice).sort(), [...CHOICE_KEYS].sort());
+  assert.deepEqual(choice, {
+    rowsFrom: "rows",
+    selection: "several",
+    minSelected: 0,
+    question: "Which recipients should this run leave out?",
+    submitLabel: "Continue",
+    emptyText: "There are no recipients to review.",
+    errorText: "The recipients of this run could not be shown, so none can be left out.",
+  });
+});
+
+test("the gate sits in the root flow, surfaces its rows and names no screen and no decision", () => {
+  assert.equal(gate?.component_type, "InputMessageNode");
+  assert.equal(gate.id, GATE);
+  assert.ok(oas.nodes.some((n) => n.$component_ref === GATE), "the root flow does not list the gate in its own nodes");
+  const ids = JSON.stringify(oas).match(new RegExp(`"id":\\s*"${GATE}"`, "g")) ?? [];
+  assert.equal(ids.length, 1, "the gate's id is the value of another id key");
+  const meta = gate.metadata.cinatra;
+  assert.equal(meta.surfaceGateInputs, true);
+  assert.equal(meta.requiresApproval, true);
+  for (const key of ["renderer", "inputRenderers", "inputMessageSchema", "artifactReview"]) {
+    assert.equal(Object.hasOwn(meta, key), false, `the gate still declares ${key}`);
+  }
+  assert.equal(/"(decision|note)"/.test(JSON.stringify(gate)), false, "the gate still declares a decision or a note");
+  assert.deepEqual((gate.inputs ?? []).map((i) => i.title), [choice.rowsFrom]);
+  assert.equal(gate.inputs[0].type, "array");
+  assert.deepEqual((gate.outputs ?? []).map((o) => o.title), ["userResponse"]);
+});
+
+test("the rows come from the list generate saved, read by the host's objects_read", () => {
+  assert.equal(dataEdge("review_rows", "rows", GATE, "rows"), 1, "the rows input has not exactly one source");
+  assert.equal(dataEdge("generate", "confirmedRecipientsRef", "review_ref_wrap", "confirmedRecipientsRef"), 1);
+  assert.equal(dataEdge("review_ref", "listRef", "read_recipients", "listRef"), 1);
+  assert.equal(dataEdge("read_recipients", "type", "review_rows_wrap", "type"), 1);
+  assert.equal(dataEdge("read_recipients", "data", "review_rows_wrap", "data"), 1);
+  const read = refs.read_recipients;
+  assert.equal(read.data.tool, "objects_read");
+  assert.deepEqual(read.data.input, { objectId: "{{ listRef }}" });
+  assert.equal(read.metadata.cinatra.riskClass, "read_only");
+  assert.deepEqual(nextOf("review_rows_branch", "ok"), [GATE]);
+});
+
+test("the row cap is stated once in the flow, as the application's bound", () => {
+  assert.match(refs.review_rows_wrap.template, new RegExp(`"cap": ${ROW_CAP}\\}$`));
+  const outsidePrompt = JSON.stringify({ ...refs, generate: undefined });
+  assert.equal((outsidePrompt.match(new RegExp(`\\b${ROW_CAP}\\b`, "g")) ?? []).length, 1);
+});
+
+// ---- the rows ----
+
+test("each contact is one row: its contact as the id, its name as the title, title, email and company as the detail", () => {
+  const out = reviewRows(RECIPIENTS_TYPE, listData([
+    recipient("c1"),
+    recipient("c2", { title: "", accountName: "", accountId: "acc-2" }),
+    recipient("c3", { name: "  ", title: null, email: "", accountName: null, accountId: "" }),
+  ]));
+  assert.equal(out.verdict, "ok");
+  assert.deepEqual(out.rows, [
+    { id: "c1", title: "Name c1", detail: "CTO · c1@example.com · Company c1" },
+    { id: "c2", title: "Name c2", detail: "c2@example.com · acc-2" },
+    { id: "c3", title: "c3" },
+  ]);
+  assert.equal(branchOf(refs.review_rows_branch, out.verdict), "ok");
+});
+
+test("a row without a contact is not offered, and a contact on several rows is offered once", () => {
+  const out = reviewRows(RECIPIENTS_TYPE, listData([
+    recipient("c1"),
+    recipient(""),
+    { name: "No contact", email: "x@example.com" },
+    "not a row",
+    recipient("c2"),
+    recipient("c1", { email: "other@example.com" }),
+  ]));
+  assert.equal(out.verdict, "ok");
+  assert.deepEqual(out.rows.map((r) => r.id), ["c1", "c2"]);
+  assert.equal(out.rows[0].detail, "CTO · c1@example.com · Company c1", "the first row of a contact is shown");
+});
+
+test("a list with no contact to offer goes on without the review and keeps everyone", () => {
+  for (const rows of [[], [recipient(""), { name: "No contact" }]]) {
+    const out = reviewRows(RECIPIENTS_TYPE, listData(rows));
+    assert.equal(out.verdict, "none");
+    assert.deepEqual(out.rows, []);
+    assert.deepEqual(nextOf("review_rows_branch", branchOf(refs.review_rows_branch, out.verdict)), ["apply_wrap"]);
+    const kept = applyPick(listData(rows), "", out.verdict);
+    assert.equal(kept.verdict, "unchanged");
+    assert.deepEqual(kept.kept, rows);
+    assert.equal(kept.keptCount, rows.length);
+    assert.equal(kept.patch, "{}");
+  }
+  for (const ref of ["", "   ", null]) {
+    const out = reviewRef(ref);
+    assert.equal(out.verdict, "none");
+    assert.deepEqual(nextOf("review_ref_branch", branchOf(refs.review_ref_branch, out.verdict)), ["selection_summary"]);
+  }
+  const named = reviewRef(" 6f1c2a52-0d0e-4bb5-9a39-0d0c1c3f8e11 ");
+  assert.deepEqual(named, { verdict: "ok", listRef: "6f1c2a52-0d0e-4bb5-9a39-0d0c1c3f8e11" });
+  assert.deepEqual(nextOf("review_ref_branch", "ok"), ["read_recipients"]);
+});
+
+test("a list over the row cap goes on without the review, keeps everyone and says so", () => {
+  const many = Array.from({ length: ROW_CAP + 1 }, (_, i) => recipient(`c${i}`));
+  const out = reviewRows(RECIPIENTS_TYPE, listData(many));
+  assert.equal(out.verdict, "over");
+  assert.deepEqual(out.rows, []);
+  assert.equal(out.overCount, ROW_CAP + 1);
+  assert.equal(out.cap, ROW_CAP);
+  assert.deepEqual(nextOf("review_rows_branch", branchOf(refs.review_rows_branch, out.verdict)), ["apply_wrap"]);
+  // The gate did not run, so its answer is absent; even a stray answer is not read.
+  for (const stray of ["", answer("c1")]) {
+    const kept = applyPick(listData(many), stray, out.verdict);
+    assert.equal(kept.verdict, "unchanged");
+    assert.equal(kept.keptCount, ROW_CAP + 1);
+    assert.deepEqual(kept.kept, many);
+    assert.equal(kept.patch, "{}");
+  }
+  assert.deepEqual(nextOf("apply_branch", branchOf(refs.apply_branch, "unchanged")), ["selection_summary"]);
+  // The closing sentence says why there was no review.
+  assert.equal(dataEdge("review_rows", "overCount", "selection_summary", "overCount"), 1);
+  assert.equal(dataEdge("review_rows", "cap", "selection_summary", "reviewCap"), 1);
+  assert.equal(
+    renderSummary({ overCount: out.overCount, reviewCap: out.cap, recipientCount: ROW_CAP + 1, proposedCount: ROW_CAP + 1 }),
+    "This list has 201 recipients. The step to leave recipients out is offered for up to 200. 201 recipients were confirmed for the campaign.",
+  );
+  assert.equal(
+    renderSummary({ overCount: 0, reviewCap: 0, recipientCount: 3, proposedCount: 3 }),
+    "3 recipients were confirmed for the campaign.",
+  );
+  // A list at the cap is still offered whole; the cap counts contacts, not rows.
+  assert.equal(reviewRows(RECIPIENTS_TYPE, listData(many.slice(0, ROW_CAP))).rows.length, ROW_CAP);
+  const withRepeats = [...many.slice(0, ROW_CAP), recipient("c0"), recipient("")];
+  assert.equal(reviewRows(RECIPIENTS_TYPE, listData(withRepeats)).verdict, "ok");
+});
+
+test("only a list that cannot be read ends the run, with its stated sentence", () => {
+  const cases = [
+    reviewRows("@cinatra-ai/campaigns:other", listData([recipient("c1")])),
+    reviewRows(RECIPIENTS_TYPE, { recipients: [recipient("c1")] }),
+    reviewRows(RECIPIENTS_TYPE, null),
+  ];
+  for (const out of cases) {
+    assert.equal(out.verdict, "refused");
+    assert.equal(out.sentence, SENTENCES.unread);
+    assert.equal(branchOf(refs.review_rows_branch, out.verdict), "default");
+  }
+  assert.deepEqual(nextOf("review_rows_branch", "default"), ["review_refuse"]);
+  assert.equal(refs.review_refuse.data.tool, "run_refuse");
+  assert.deepEqual(refs.review_refuse.data.input, { sentence: "{{ sentence }}" });
+  assert.equal(dataEdge("review_rows", "sentence", "review_refuse", "sentence"), 1);
+  assert.equal(dataEdge("review_rows", "sentence", "review_refused", "sentence"), 1);
+  assert.deepEqual(nextOf("review_refuse"), ["review_refused"]);
+  assert.deepEqual(nextOf("review_refused"), ["end"]);
+});
+
+// ---- the answer ----
+
+test("ticking nothing keeps every recipient and writes nothing", () => {
+  const rows = [recipient("c1"), recipient("c2"), recipient("c3")];
+  const out = applyPick(listData(rows), answer());
+  assert.equal(out.verdict, "unchanged");
+  assert.deepEqual(out.kept, rows);
+  assert.equal(out.keptCount, 3);
+  assert.equal(out.patch, "{}", "a review that ticked nothing writes nothing");
+  assert.deepEqual(nextOf("apply_branch", branchOf(refs.apply_branch, out.verdict)), ["selection_summary"]);
+});
+
+test("the ticked contacts are left out of what is written, the others kept whole and in order", () => {
+  const rows = [recipient("c1"), recipient("c2"), recipient("c3"), recipient("c4")];
+  const out = applyPick(listData(rows), answer("c3", "c1", "c3"));
+  assert.equal(out.verdict, "ok");
+  assert.deepEqual(out.kept, [rows[1], rows[3]]);
+  assert.equal(out.keptCount, 2);
+  assert.deepEqual(JSON.parse(out.patch), { confirmedRecipients: [rows[1], rows[3]], recipientCount: 2 });
+  assert.deepEqual(nextOf("apply_branch", branchOf(refs.apply_branch, out.verdict)), ["apply"]);
+  // Every recipient ticked: the list is written empty.
+  const all = applyPick(listData(rows), answer("c1", "c2", "c3", "c4"));
+  assert.deepEqual(JSON.parse(all.patch), { confirmedRecipients: [], recipientCount: 0 });
+  assert.equal(all.keptCount, 0);
+});
+
+test("leaving out a contact removes all its rows; a row without a contact is kept", () => {
+  const noContact = { name: "No contact", email: "x@example.com" };
+  const rows = [recipient("c1"), noContact, recipient("c2"), recipient("c1", { email: "other@example.com" })];
+  const out = applyPick(listData(rows), answer("c1"));
+  assert.equal(out.verdict, "ok");
+  assert.deepEqual(out.kept, [noContact, rows[2]]);
+  assert.deepEqual(JSON.parse(out.patch), { confirmedRecipients: [noContact, rows[2]], recipientCount: 2 });
+});
+
+test("an answer that cannot be read, or ticks a recipient not offered, ends the run before anything is written", () => {
+  const data = listData([recipient("c1"), recipient("c2"), { name: "No contact" }]);
+  const cases = [
+    [applyPick(data, ""), SENTENCES.answerUnread],
+    [applyPick(data, "not json"), SENTENCES.answerUnread],
+    [applyPick(data, JSON.stringify({ selected: "c1" })), SENTENCES.answerUnread],
+    [applyPick(data, JSON.stringify({ selected: [{ title: "Name c1" }] })), SENTENCES.answerUnread],
+    [applyPick(data, answer("c9")), SENTENCES.notOffered],
+    [applyPick(null, answer("c1")), SENTENCES.listGone],
+  ];
+  for (const [out, sentence] of cases) {
+    assert.equal(out.verdict, "refused");
+    assert.equal(out.sentence, sentence);
+    assert.equal(out.patch, "{}");
+    assert.equal(branchOf(refs.apply_branch, out.verdict), "default");
+  }
+  assert.deepEqual(nextOf("apply_branch", "default"), ["apply_refuse"]);
+  assert.equal(refs.apply_refuse.data.tool, "run_refuse");
+  assert.equal(dataEdge("apply_pick", "sentence", "apply_refuse", "sentence"), 1);
+  assert.deepEqual(nextOf("apply_refuse"), ["apply_refused"]);
+  assert.deepEqual(nextOf("apply_refused"), ["end"]);
+});
+
+test("without the review, the answer's check never answers a write", () => {
+  const data = listData([recipient("c1"), recipient("c2")]);
+  for (const review of ["none", "over", "", "refused"]) {
+    for (const stray of ["", answer("c1"), "not json"]) {
+      const out = applyPick(data, stray, review);
+      assert.equal(out.verdict, "unchanged", `review ${JSON.stringify(review)} with ${JSON.stringify(stray)}`);
+      assert.equal(out.patch, "{}");
+    }
+  }
+  assert.equal(dataEdge("review_rows", "verdict", "apply_wrap", "review"), 1);
+});
+
+// ---- the write ----
+
+test("the kept recipients are written onto the same list by the host's objects_update", () => {
+  const apply = refs.apply;
+  assert.equal(apply.data.tool, "objects_update");
+  assert.deepEqual(apply.data.input, { objectId: "{{ listRef }}", data: "{{ patch }}" });
+  assert.equal(dataEdge("review_ref", "listRef", "apply", "listRef"), 1, "the write does not name the list generate saved");
+  assert.equal(dataEdge("apply_pick", "patch", "apply", "patch"), 1);
+  assert.equal(dataEdge("approval_gate", "userResponse", "apply_wrap", "userResponse"), 1);
+  assert.equal(dataEdge("read_recipients", "data", "apply_wrap", "data"), 1);
+  assert.deepEqual(nextOf("apply_branch", "ok"), ["apply"]);
+  assert.deepEqual(nextOf("apply"), ["selection_summary"]);
+  // The reference handed on is generate's: the write keeps it naming the reviewed list.
+  assert.equal(dataEdge("generate", "confirmedRecipientsRef", "end", "confirmedRecipientsRef"), 1);
+  assert.equal(dataEdge("apply_pick", "kept", "end", "confirmedRecipients"), 1);
+  assert.equal(dataEdge("apply_pick", "keptCount", "end", "recipientCount"), 1);
+});
+
+test("no step calls a tool of its own: only the host's generic steps", () => {
+  const text = JSON.stringify(oas) + JSON.stringify(pkg);
+  assert.equal(/email_outreach_recipients_update/.test(text), false);
+  assert.equal(/campaign-recipients-review/.test(JSON.stringify(oas)), false);
+  const tools = Object.values(refs)
+    .filter((n) => n.component_type === "ApiNode" && String(n.url).endsWith("/api/agents/passthrough"))
+    .map((n) => n.data.tool);
+  assert.deepEqual([...new Set(tools)].sort(), ["objects_read", "objects_update", "run_refuse"]);
+});

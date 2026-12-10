@@ -24,6 +24,13 @@
 // gate's metadata.cinatra.inputRenderers is not compared (SCOPE_GATE_OWN_KEYS
 // below), and this flow must not carry it.
 //
+// The recipient review is a declared choice too (cinatra-ai/cinatra#5291): the
+// gate takes the rows that a read of the saved list builds, and generic steps
+// write the answer back onto that list. So the copy's review keys that drew the
+// old screen (REVIEW_GATE_OWN_KEYS and REVIEW_GATE_OWN_INPUTS below) are not
+// compared, its two data edges into the review are replaced by the rows edge,
+// and its control edges around the review by named roads.
+//
 // The generate step's prompt texts are compared like every other value, with
 // named exemptions. This flow keeps its recipient limit, one paragraph of its
 // system text (RECIPIENT_LIMIT below), which is taken out by its exact text
@@ -87,6 +94,11 @@ const NAME_RULE = [
 
 /** The copy's scope gate keys this flow does not carry: the copy's own way of drawing the list step. */
 const SCOPE_GATE_OWN_KEYS = ["inputRenderers"];
+
+/** The copy's review gate keys this flow does not carry: the copy's own screen and its decision fields. */
+const REVIEW_GATE_OWN_KEYS = ["renderer", "inputMessageSchema", "description"];
+/** The copy's review gate inputs this flow does not carry: the gate takes the rows of the review instead. */
+const REVIEW_GATE_OWN_INPUTS = ["confirmedRecipients", "recipientCount"];
 
 /** The paragraph of a system text that starts with "Step 1:", or undefined. */
 const step1Of = (system) => system.split("\n\n").find((p) => p.startsWith("Step 1:"));
@@ -201,6 +213,33 @@ function withoutOwnScopeKeys(gate) {
   return { ...gate, metadata: { ...gate?.metadata, cinatra } };
 }
 
+/** The copy's review gate without the keys and inputs of its own screen. */
+function withoutOwnReviewKeys(gate) {
+  const cinatra = { ...(gate?.metadata?.cinatra ?? {}) };
+  for (const key of REVIEW_GATE_OWN_KEYS) delete cinatra[key];
+  const inputs = (gate?.inputs ?? []).filter((i) => !REVIEW_GATE_OWN_INPUTS.includes(i?.title));
+  return { ...gate, inputs, metadata: { ...gate?.metadata, cinatra } };
+}
+
+/** The copy's step with the keys this flow draws its own way taken out. */
+function comparedCopyStep(id) {
+  if (id === "scope_gate") return withoutOwnScopeKeys(copyRefs[id]);
+  if (id === "approval_gate") return withoutOwnReviewKeys(copyRefs[id]);
+  return copyRefs[id];
+}
+
+test("(7) the recipient review is drawn from its choice here, not by the copy's own keys", () => {
+  const gate = refs.approval_gate ?? {};
+  const cinatra = gate.metadata?.cinatra ?? {};
+  for (const key of REVIEW_GATE_OWN_KEYS.filter((k) => k !== "description")) {
+    assert.equal(Object.hasOwn(cinatra, key), false, `the review gate carries ${key}`);
+  }
+  for (const title of REVIEW_GATE_OWN_INPUTS) {
+    assert.equal((gate.inputs ?? []).some((i) => i.title === title), false, `the review gate takes ${title}`);
+  }
+  assert.ok(cinatra.choice, "the review gate declares no choice");
+});
+
 test("(7) the list step is drawn from its choice here, not by the copy's own keys", () => {
   const cinatra = refs.scope_gate?.metadata?.cinatra ?? {};
   for (const key of SCOPE_GATE_OWN_KEYS) assert.equal(Object.hasOwn(cinatra, key), false, `the scope gate carries ${key}`);
@@ -217,7 +256,7 @@ test("(7) every step of the embedded copy is a step of this flow, carrying all i
       continue;
     }
     const step = id === "generate" ? generateWithoutOwnRules(refs[id], missing) : refs[id];
-    contains(step, id === "scope_gate" ? withoutOwnScopeKeys(copyRefs[id]) : copyRefs[id], id, missing);
+    contains(step, comparedCopyStep(id), id, missing);
   }
   assert.deepEqual(missing, [], "this flow lacks what the embedded copy carries: " + missing.join("; "));
 });
@@ -229,16 +268,29 @@ test("(7) the flow takes every input and hands on every output the copy does", (
   assert.deepEqual(missing, [], "this flow lacks the copy's inputs or outputs: " + missing.join("; "));
 });
 
-test("(7) every data edge of the copy is a data edge of this flow, but the reviewed count at the end", () => {
-  const have = dataEdgesOf(oas);
+/**
+ * The copy's data edges this flow replaces, each with the edges that stand in
+ * for it. The replaced edge must not be in this flow.
+ */
+const REPLACED_DATA_EDGES = {
   // The copy's end hands on the generated count; this flow's end hands on the
-  // count its own apply step returns after the review.
+  // count of the recipients the review kept.
+  "generate.recipientCount -> end.recipientCount": ["apply_pick.keptCount -> end.recipientCount"],
+  // The copy's review takes the generated set; this flow's review takes the
+  // rows its check builds from the saved list.
+  "generate.confirmedRecipients -> approval_gate.confirmedRecipients": ["review_rows.rows -> approval_gate.rows"],
+  "generate.recipientCount -> approval_gate.recipientCount": ["review_rows.rows -> approval_gate.rows"],
+};
+
+test("(7) every data edge of the copy is a data edge of this flow, but the edges this flow replaces", () => {
+  const have = dataEdgesOf(oas);
   const missing = [...dataEdgesOf(copy)]
-    .filter((edge) => edge !== "generate.recipientCount -> end.recipientCount")
+    .filter((edge) => !Object.hasOwn(REPLACED_DATA_EDGES, edge))
     .filter((edge) => !have.has(edge));
-  if (!have.has("apply.reviewedCount -> end.recipientCount")) missing.push("apply.reviewedCount -> end.recipientCount");
-  if (have.has("generate.recipientCount -> end.recipientCount"))
-    missing.push("generate.recipientCount -> end.recipientCount must not be here");
+  for (const [replaced, road] of Object.entries(REPLACED_DATA_EDGES)) {
+    for (const edge of road) if (!have.has(edge)) missing.push(edge);
+    if (have.has(replaced)) missing.push(`${replaced} must not be here`);
+  }
   assert.deepEqual(missing, [], "this flow lacks the copy's data edges: " + missing.join("; "));
 });
 
@@ -248,8 +300,35 @@ test("(7) every data edge of the copy is a data edge of this flow, but the revie
  */
 const REPLACED_CONTROL_EDGES = {
   // The copy's review goes straight to its end; this flow's review goes on to
-  // its own apply step, closing sentence and end.
-  "approval_gate -> end": ["approval_gate -> apply"],
+  // the check of its answer, the write of the kept recipients, its closing
+  // sentence and end (cinatra-ai/cinatra#5291).
+  "approval_gate -> end": [
+    "approval_gate -> apply_wrap",
+    "apply_wrap -> apply_pick",
+    "apply_pick -> apply_branch",
+    "apply_branch[ok] -> apply",
+    "apply_branch[unchanged] -> selection_summary",
+    "apply_branch[default] -> apply_refuse",
+    "apply -> selection_summary",
+  ],
+  // The copy's review follows the recipient fetch; this flow first reads the
+  // saved list and builds the rows of the review, and shows no review when
+  // there is no contact to offer or more than the review offers; then every
+  // recipient is kept (cinatra-ai/cinatra#5291).
+  "generate -> approval_gate": [
+    "generate -> review_ref_wrap",
+    "review_ref_wrap -> review_ref",
+    "review_ref -> review_ref_branch",
+    "review_ref_branch[ok] -> read_recipients",
+    "review_ref_branch[default] -> selection_summary",
+    "read_recipients -> review_rows_wrap",
+    "review_rows_wrap -> review_rows",
+    "review_rows -> review_rows_branch",
+    "review_rows_branch[ok] -> approval_gate",
+    "review_rows_branch[none] -> apply_wrap",
+    "review_rows_branch[over] -> apply_wrap",
+    "review_rows_branch[default] -> review_refuse",
+  ],
   // This flow reads the CRM's lists before the account-scope gate and hands
   // them to the gate as the rows of its choice; a read that is not ok ends the
   // run with a stated sentence instead (cinatra-ai/cinatra#5291).
