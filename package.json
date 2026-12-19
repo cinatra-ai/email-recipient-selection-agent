@@ -1,6 +1,6 @@
 {
   "name": "@cinatra-ai/email-recipient-selection-agent",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "license": "Apache-2.0",
   "files": [
     "cinatra"
@@ -14,7 +14,18 @@
     "apiVersion": "cinatra.ai/v1",
     "kind": "agent",
     "displayName": "Email Recipient Selection Agent",
-    "dependencies": [],
+    "dependencies": [
+      {
+        "packageName": "@cinatra-ai/crm-connector",
+        "edgeType": "runtime",
+        "versionConstraint": {
+          "kind": "semver-range",
+          "range": "^0.1.5"
+        },
+        "requirement": "required",
+        "kind": "connector"
+      }
+    ],
     "fieldRenderers": [
       {
         "id": "@cinatra-ai/email-recipient-selection-agent:output",
@@ -23,7 +34,12 @@
         "a2uiTranslator": "recipients-output"
       }
     ],
-    "consumes": [],
+    "consumes": [
+      {
+        "primitive": "crm_list_search",
+        "requirement": "required"
+      }
+    ],
     "packageType": "agent",
     "manifestVersion": 1,
     "sourceTemplateId": "email-recipient-selection-flow",
