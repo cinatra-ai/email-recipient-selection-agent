@@ -1217,7 +1217,14 @@
           "riskClass": "read_only",
           "requiresApproval": true,
           "renderer": "@cinatra-ai/email-recipient-selection-agent:output",
-          "a2uiSurfaceId": "email-recipient-selection:step-1:output"
+          "a2uiSurfaceId": "email-recipient-selection:step-1:output",
+          "tools": [
+            "crm_list_get",
+            "crm_list_members_get",
+            "crm_contact_get",
+            "crm_account_get",
+            "objects_save"
+          ]
         }
       }
     },

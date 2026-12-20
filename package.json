@@ -1,6 +1,6 @@
 {
   "name": "@cinatra-ai/email-recipient-selection-agent",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "license": "Apache-2.0",
   "files": [
     "cinatra"
@@ -37,6 +37,22 @@
     "consumes": [
       {
         "primitive": "crm_list_search",
+        "requirement": "required"
+      },
+      {
+        "primitive": "crm_list_get",
+        "requirement": "required"
+      },
+      {
+        "primitive": "crm_list_members_get",
+        "requirement": "required"
+      },
+      {
+        "primitive": "crm_contact_get",
+        "requirement": "required"
+      },
+      {
+        "primitive": "crm_account_get",
         "requirement": "required"
       }
     ],

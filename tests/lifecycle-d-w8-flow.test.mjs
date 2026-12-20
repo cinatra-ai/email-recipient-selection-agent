@@ -222,3 +222,113 @@ test("an output message declares only inputs its template reads", () => {
   }
   assert.deepEqual(offenders, [], "the runtime rejects an input the template never reads: " + offenders.join(", "));
 });
+
+// ---------------------------------------------------------------------------
+// (T) every model step declares the tools it may use (cinatra#6431, #6453)
+// ---------------------------------------------------------------------------
+//
+// A model step that declares no tool list (`metadata.cinatra.tools`) is offered
+// the whole toolbox at run time. This suite pins one explicit list per model
+// step, found from the flow's own `nodes` (the root flow and every sub-flow,
+// recursively). A component that no flow lists is not a step. The prompt text
+// is not read here: the table below is the one place that says which tools a
+// step may use. A step added to the flow without an entry here fails.
+
+const BRIDGE_ROUTE = "/api/llm-bridge";
+const CRM_TOOL_PREFIX = "crm_";
+
+// step id -> the exact list the step declares, in order.
+const EXPECTED_STEP_TOOLS = {
+  // Reads the CRM's lists once.
+  fetch_lists: ["crm_list_search"],
+  // Reads each ticked list, its members and each contact with its account, and
+  // saves the recipient list through the application's own objects_save.
+  generate: ["crm_list_get", "crm_list_members_get", "crm_contact_get", "crm_account_get", "objects_save"],
+};
+
+const isModelStep = (node) =>
+  node?.component_type === "ApiNode" && typeof node.url === "string" && node.url.split("?")[0].endsWith(BRIDGE_ROUTE);
+
+/** The model steps a flow lists in its `nodes`, its sub-flows included. */
+function modelStepsOf(flow, inherited = {}, found = []) {
+  const scope = { ...inherited, ...(flow.$referenced_components ?? {}) };
+  for (const entry of flow.nodes ?? []) {
+    const node = entry?.$component_ref !== undefined ? scope[entry.$component_ref] : entry;
+    if (node?.component_type === "Flow") modelStepsOf(node, scope, found);
+    else if (isModelStep(node)) found.push(node);
+  }
+  return found;
+}
+
+const declaredTools = (step) => step.metadata?.cinatra?.tools;
+const stepIds = (steps) => steps.map((s) => s.id).sort();
+
+test("(T) every model step of the flow has an entry in the expected table, and no entry is without a step", () => {
+  assert.deepEqual(stepIds(modelStepsOf(oas)), Object.keys(EXPECTED_STEP_TOOLS).sort());
+});
+
+test("(T) every model step declares exactly its expected tool list", () => {
+  for (const step of modelStepsOf(oas)) {
+    assert.deepEqual(declaredTools(step), EXPECTED_STEP_TOOLS[step.id], `the step ${step.id} declares another list`);
+  }
+});
+
+test("(T) a declared list is well formed: lower-case, distinct, no skill kind", () => {
+  for (const step of modelStepsOf(oas)) {
+    const list = declaredTools(step);
+    assert.ok(Array.isArray(list), `the step ${step.id} declares no list`);
+    for (const name of list) {
+      assert.match(name, /^[a-z][a-z0-9_]*$/, `the step ${step.id} names a tool that is not lower-case: ${name}`);
+    }
+    assert.equal(new Set(list).size, list.length, `the step ${step.id} names a tool twice`);
+    // A list that names a built-in kind (the tool of a skill) belongs to a step
+    // that reads a skill; this flow has no skill edge and no toolbox ids.
+    for (const kind of ["shell", "container_skills"]) {
+      assert.ok(!list.includes(kind), `the step ${step.id} names the built-in tool ${kind} but reads no skill`);
+    }
+  }
+  assert.doesNotMatch(JSON.stringify(oas), /toolbox_ids|"skills?"\s*:/, "the flow reads a skill");
+});
+
+test("(T) every CRM tool a step names is a tool the package consumes, and the package consumes no other", () => {
+  const consumed = (pkg.cinatra?.consumes ?? []).map((c) => c.primitive);
+  const named = new Set(
+    modelStepsOf(oas)
+      .flatMap((s) => declaredTools(s) ?? [])
+      .filter((n) => n.startsWith(CRM_TOOL_PREFIX)),
+  );
+  for (const name of named) assert.ok(consumed.includes(name), `a step names ${name}, which the package does not consume`);
+  assert.deepEqual([...consumed].sort(), [...named].sort());
+  assert.equal(new Set(consumed).size, consumed.length, "an entry of consumes is written twice");
+  for (const entry of pkg.cinatra.consumes) assert.equal(entry.requirement, "required");
+  const dependency = (pkg.cinatra?.dependencies ?? []).find((d) => d.packageName === "@cinatra-ai/crm-connector");
+  assert.ok(dependency && dependency.requirement === "required", "the CRM connector is not a required dependency");
+});
+
+test("(T) a step of a sub-flow is found, and a component no flow lists is not a step", () => {
+  const step = (id) => ({ component_type: "ApiNode", id, url: "{{CINATRA_BASE_URL}}/api/llm-bridge" });
+  const nested = {
+    nodes: [{ $component_ref: "outer" }, { $component_ref: "sub" }],
+    $referenced_components: {
+      outer: step("outer"),
+      unlisted: step("unlisted"),
+      passthrough: { component_type: "ApiNode", id: "p", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough" },
+      sub: {
+        component_type: "Flow",
+        nodes: [{ $component_ref: "inner" }, { $component_ref: "passthrough" }],
+        $referenced_components: { inner: step("inner") },
+      },
+    },
+  };
+  assert.deepEqual(stepIds(modelStepsOf(nested)), ["inner", "outer"]);
+});
+
+test("(T) a copy of the flow with a step removed from its nodes no longer matches the table", () => {
+  for (const id of Object.keys(EXPECTED_STEP_TOOLS)) {
+    const copy = structuredClone(oas);
+    copy.nodes = copy.nodes.filter((n) => n.$component_ref !== id);
+    assert.ok(Object.hasOwn(copy.$referenced_components, id), "the step is still a referenced component");
+    assert.notDeepEqual(stepIds(modelStepsOf(copy)), Object.keys(EXPECTED_STEP_TOOLS).sort());
+    assert.ok(!stepIds(modelStepsOf(copy)).includes(id), `the unlisted step ${id} was still found`);
+  }
+});
