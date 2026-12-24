@@ -151,7 +151,7 @@ test("the fetch step is told to call crm_list_search only, on the run's model-br
   assert.equal(step.component_type, "ApiNode");
   assert.equal(step.url, "{{CINATRA_BASE_URL}}/api/llm-bridge");
   assert.equal(step.http_method, "POST");
-  assert.equal(step.data?.agent_id, "email-recipient-selection");
+  assert.equal(step.data?.agent_id, "email-recipient-selection-agent");
   assert.equal(step.data?.agent_run_id, "{{ agent_run_id }}");
   assert.deepEqual(step.data?.cinatra_llm, refs.generate?.data?.cinatra_llm);
   assert.ok(hasDataEdge("start", "agent_run_id", FETCH, "agent_run_id"), "the fetch step does not get the run id");
