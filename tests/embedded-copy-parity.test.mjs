@@ -5,6 +5,8 @@
 // tests/fixtures/email-outreach-recipient-selection-subflow.json is that copy
 // taken whole: the value of "email-recipient-selection-subflow" in the outreach
 // pack's cinatra/oas.json at commit 383410bbc049b030de14e57c5775952893ca83d4.
+// One value differs from that commit: the agent_id of the generate step is this
+// agent's package slug, as in this flow (cinatra-ai/cinatra#6799).
 //
 // This flow is the source of truth the copy is re-inlined from, so it must
 // carry everything the copy carries. The rule is CONTAINS: with the copy's id
