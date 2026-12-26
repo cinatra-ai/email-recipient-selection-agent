@@ -26,14 +26,6 @@
         "kind": "connector"
       }
     ],
-    "fieldRenderers": [
-      {
-        "id": "@cinatra-ai/email-recipient-selection-agent:output",
-        "kind": "campaign-recipients-review",
-        "priority": 80,
-        "a2uiTranslator": "recipients-output"
-      }
-    ],
     "consumes": [
       {
         "primitive": "crm_list_search",

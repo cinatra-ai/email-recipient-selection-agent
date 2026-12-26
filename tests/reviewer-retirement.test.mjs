@@ -139,6 +139,18 @@ test("hitlScreens names exactly the renderers this flow's own nodes declare", ()
   assert.deepEqual([...screens].sort(), [...new Set(rendered)].sort());
 });
 
+test("every declared field renderer is named by an InputMessageNode of this flow", () => {
+  // This catches a package declaring a screen that no pause in the flow shows.
+  const rendered = oas.nodes
+    .map((node) => oas.$referenced_components[node.$component_ref])
+    .filter((node) => node?.component_type === "InputMessageNode")
+    .map((node) => node.metadata?.cinatra?.renderer)
+    .filter(Boolean);
+  for (const { id } of manifest.cinatra.fieldRenderers ?? []) {
+    assert.ok(rendered.includes(id), `No pause in this flow shows ${id}`);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // The user's control point. See the header: core cannot hold this flow's write,
 // so the flow's own gate IS the hold.
