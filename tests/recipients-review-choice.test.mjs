@@ -43,6 +43,7 @@ const RECIPIENTS_TYPE = "@cinatra-ai/campaigns:recipients";
 const ROW_CAP = 200;
 
 const SENTENCES = Object.freeze({
+  changed: "The list has changed. Start again.",
   unread: "The recipient list of this run could not be read, so no recipients were confirmed.",
   listGone: "The recipient list of this run could not be read again, so no recipient was left out and no recipients were confirmed.",
   answerUnread: "The answer at the recipient review could not be read, so no recipient was left out and no recipients were confirmed.",
@@ -91,8 +92,8 @@ function extract(step, text) {
 const reviewRef = (confirmedRecipientsRef) =>
   extract(refs.review_ref, renderTemplate(refs.review_ref_wrap, { confirmedRecipientsRef }));
 const reviewRows = (type, data) => extract(refs.review_rows, renderTemplate(refs.review_rows_wrap, { type, data }));
-const applyPick = (data, userResponse, review = "ok") =>
-  extract(refs.apply_pick, renderTemplate(refs.apply_wrap, { data, review, userResponse }));
+const applyPick = (data, userResponse, review = "ok", version = 3, versionNow = 3) =>
+  extract(refs.apply_pick, renderTemplate(refs.apply_wrap, { data, review, userResponse, version, versionNow }));
 
 /** The branch a BranchingNode takes for a value. */
 const branchOf = (step, value) => (Object.hasOwn(step.mapping, value) ? step.mapping[value] : "default");
@@ -190,6 +191,41 @@ test("the rows come from the list generate saved, read by the host's objects_rea
   assert.deepEqual(read.data.input, { objectId: "{{ listRef }}" });
   assert.equal(read.metadata.cinatra.riskClass, "read_only");
   assert.deepEqual(nextOf("review_rows_branch", "ok"), [GATE]);
+});
+
+test("only a shown review reads the same list again before checking the answer", () => {
+  assert.deepEqual(nextOf(GATE), ["read_recipients_again"]);
+  assert.deepEqual(nextOf("read_recipients_again"), ["apply_wrap"]);
+  assert.deepEqual(nextOf("review_rows_branch", "none"), ["apply_wrap"]);
+  assert.deepEqual(nextOf("review_rows_branch", "over"), ["apply_wrap"]);
+
+  const again = refs.read_recipients_again;
+  assert.equal(again.component_type, "ApiNode");
+  assert.equal(again.url, refs.read_recipients.url);
+  assert.equal(again.http_method, refs.read_recipients.http_method);
+  assert.deepEqual(again.data, refs.read_recipients.data);
+  assert.deepEqual(again.inputs, refs.read_recipients.inputs);
+  assert.equal(dataEdge("review_ref", "listRef", again.id, "listRef"), 1);
+  for (const id of ["read_recipients", again.id]) {
+    assert.equal(dataEdge("start", "agent_run_id", id, "agent_run_id"), 1);
+  }
+});
+
+test("both versions reach the check and only the reviewed version reaches the write", () => {
+  const version = { title: "version", type: "integer", default: 0 };
+  assert.deepEqual(refs.read_recipients.outputs.find((o) => o.title === "version"), version);
+  assert.deepEqual(refs.read_recipients_again.outputs, [version]);
+  for (const [from, to, input] of [
+    ["read_recipients", "apply_wrap", "version"],
+    ["read_recipients_again", "apply_wrap", "versionNow"],
+    ["read_recipients", "apply", "version"],
+  ]) {
+    assert.deepEqual(refs[to].inputs.find((i) => i.title === input), { ...version, title: input });
+    const sources = oas.data_flow_connections.filter(
+      (e) => e.destination_node.$component_ref === to && e.destination_input === input,
+    );
+    assert.deepEqual(sources.map((e) => [e.source_node.$component_ref, e.source_output]), [[from, "version"]]);
+  }
 });
 
 test("the row cap is stated once in the flow, as the application's bound", () => {
@@ -307,6 +343,24 @@ test("only a list that cannot be read ends the run, with its stated sentence", (
 
 // ---- the answer ----
 
+test("a changed or invalid list version refuses the review before reading the answer", () => {
+  const data = listData([recipient("c1"), recipient("c2")]);
+  for (const out of [
+    applyPick(data, answer("c1"), "ok", 3, 4),
+    applyPick(data, answer(), "ok", 3, 4),
+    applyPick(data, "not json", "ok", 3, 4),
+    applyPick(data, answer("c1"), "ok", 0, 0),
+    applyPick(data, answer("c1"), "ok", 1.5, 1.5),
+    applyPick(data, answer("c1"), "ok", "3", "3"),
+  ]) {
+    assert.equal(out.verdict, "refused");
+    assert.equal(out.sentence, SENTENCES.changed);
+    assert.equal(out.patch, "{}");
+    assert.equal(branchOf(refs.apply_branch, out.verdict), "default");
+  }
+  assert.equal(applyPick(data, answer("c1"), "ok", 1, 1).verdict, "ok");
+});
+
 test("ticking nothing keeps every recipient and writes nothing", () => {
   const rows = [recipient("c1"), recipient("c2"), recipient("c3")];
   const out = applyPick(listData(rows), answer());
@@ -368,6 +422,7 @@ test("without the review, the answer's check never answers a write", () => {
   for (const review of ["none", "over", "", "refused"]) {
     for (const stray of ["", answer("c1"), "not json"]) {
       const out = applyPick(data, stray, review);
+      assert.deepEqual(applyPick(data, stray, review, 3, 4), out);
       assert.equal(out.verdict, "unchanged", `review ${JSON.stringify(review)} with ${JSON.stringify(stray)}`);
       assert.equal(out.patch, "{}");
     }
@@ -380,7 +435,7 @@ test("without the review, the answer's check never answers a write", () => {
 test("the kept recipients are written onto the same list by the host's objects_update", () => {
   const apply = refs.apply;
   assert.equal(apply.data.tool, "objects_update");
-  assert.deepEqual(apply.data.input, { objectId: "{{ listRef }}", data: "{{ patch }}" });
+  assert.deepEqual(apply.data.input, { objectId: "{{ listRef }}", data: "{{ patch }}", expectedVersion: "{{ version }}" });
   assert.equal(dataEdge("review_ref", "listRef", "apply", "listRef"), 1, "the write does not name the list generate saved");
   assert.equal(dataEdge("apply_pick", "patch", "apply", "patch"), 1);
   assert.equal(dataEdge("approval_gate", "userResponse", "apply_wrap", "userResponse"), 1);

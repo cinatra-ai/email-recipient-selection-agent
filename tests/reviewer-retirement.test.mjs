@@ -178,7 +178,8 @@ test("the gate still holds the run between generation and persistence", () => {
   ]);
   const edge = (from, to) => edges.some(([f, t]) => f === from && t === to);
   assert.ok(edge("review_rows_branch", "approval_gate"), "generation must reach the gate");
-  assert.ok(edge("approval_gate", "apply_wrap"), "persistence must sit behind the gate");
+  assert.ok(edge("approval_gate", "read_recipients_again"), "the list must be read again after the gate");
+  assert.ok(edge("read_recipients_again", "apply_wrap"), "persistence must follow the second read");
 
   // REACHABILITY, not just the direct edge. A list with no contact to offer, or
   // with more than the review offers, goes on without the review; on that road
