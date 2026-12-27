@@ -116,16 +116,7 @@ test("(19) an empty or failed selection ends in plain language", () => {
   const summary = refs.selection_summary;
   assert.ok(summary, "the run has no closing statement");
   const message = String(summary.message ?? "");
-  assert.equal(
-    message,
-    "{# pyagentspec-input-hint (do not remove): {{ recipientCount }} {{ proposedCount }} {{ overCount }} {{ reviewCap }} #}" +
-      "{% if overCount %}This list has {{ overCount }} recipients. The step to leave recipients out is offered for up to {{ reviewCap }}. {% endif %}" +
-      "{% if not recipientCount and not proposedCount %}No recipients were selected: the list you picked could not be read, " +
-      "was larger than the recipient limit, or held no contact with a name and a company, so nothing was added to the campaign." +
-      "{% elif not recipientCount %}No recipients were confirmed: all {{ proposedCount }} proposed recipients were removed in the review." +
-      "{% else %}{{ recipientCount }} recipients were confirmed for the campaign.{% endif %}",
-    "each outcome does not reach its own sentence: none proposed, all removed, some confirmed",
-  );
+  // Which outcome reaches which sentence is rendered in tests/recipients-review-choice.test.mjs.
   assert.match(message, /no recipients were selected/i, "an empty selection has no plain-language ending");
   assert.match(message, /removed in the review/i, "a review that removed everyone has no plain-language ending");
   assert.match(message, /recipients were confirmed/i, "a confirmed selection has no plain-language ending");
@@ -138,6 +129,7 @@ test("(19) an empty or failed selection ends in plain language", () => {
     { title: "proposedCount", type: "integer", default: 0 },
     { title: "overCount", type: "integer", default: 0 },
     { title: "reviewCap", type: "integer", default: 0 },
+    { title: "noEmailCount", type: "integer", default: 0 },
   ]);
   assert.equal(countDataEdges("apply_pick.keptCount", "selection_summary.recipientCount"), 1);
   assert.equal(countDataEdges("generate.recipientCount", "selection_summary.proposedCount"), 1);

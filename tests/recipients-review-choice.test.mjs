@@ -14,9 +14,11 @@
 // { contactId, name, title, email, accountId, accountName }), so a row is
 // offered by its contactId. A row without a contact is kept and not offered; a
 // contact on several rows is offered once, and leaving it out removes all its
-// rows. A list with more contacts than the choice screen draws goes on without
-// the review, keeping everyone, and the closing sentence says so. Only a list
-// that cannot be read ends the run.
+// rows. A contact without an email address is neither offered nor kept, and the
+// closing sentence says how many there were (cinatra-ai/cinatra#7973). A list
+// with more contacts than the choice screen draws goes on without the review,
+// keeping everyone else, and the closing sentence says so. Only a list that
+// cannot be read ends the run.
 //
 // The jq programs are run with the jq command line tool, as the runtime's
 // extract step runs them: an output whose program answers null or fails keeps
@@ -114,18 +116,33 @@ const dataEdge = (from, output, to, input) =>
       e.destination_input === input,
   ).length;
 
-/** The closing sentence as the runtime renders it, for the forms its template uses. */
+/** The closing message as the runtime renders it: comments, `set`, `if`/`elif`/`else` and `{{ }}` of its inputs. */
 function renderSummary(values) {
-  let text = refs.selection_summary.message.replace(/\{#[\s\S]*?#\}/g, "");
-  const truthy = (name) => Boolean(values[name]);
-  // {% if a %}X{% endif %} and {% if not a and not b %}X{% elif not a %}Y{% else %}Z{% endif %}
-  text = text.replace(/\{% if (\w+) %\}([\s\S]*?)\{% endif %\}/, (_, name, body) => (truthy(name) ? body : ""));
-  text = text.replace(
-    /\{% if not (\w+) and not (\w+) %\}([\s\S]*?)\{% elif not (\w+) %\}([\s\S]*?)\{% else %\}([\s\S]*?)\{% endif %\}/,
-    (_, a, b, first, c, second, third) => (!truthy(a) && !truthy(b) ? first : !truthy(c) ? second : third),
-  );
-  assert.equal(/\{%/.test(text), false, "a template form this test does not render");
-  return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, name) => String(values[name]));
+  const vars = { overCount: 0, reviewCap: 0, noEmailCount: 0, ...values };
+  const js = (text) => text.replace(/\bnot\b/g, "!").replace(/\band\b/g, "&&");
+  const read = (text) => Function(...Object.keys(vars), `return (${js(text)});`)(...Object.values(vars));
+  let out = "";
+  const open = []; // one entry per open if: is its block shown, and was a branch taken
+  const shown = () => open.every((o) => o.shown);
+  for (const part of refs.selection_summary.message.replace(/\{#[\s\S]*?#\}/g, "").split(/(\{%.*?%\}|\{\{.*?\}\})/)) {
+    const [, word, rest] = /^\{% (\w+) ?(.*?) %\}$/.exec(part) ?? [];
+    const last = open.at(-1);
+    if (word === "if") {
+      const taken = shown() && Boolean(read(rest));
+      open.push({ shown: taken, taken });
+    } else if (word === "elif" || word === "else") {
+      last.shown = false;
+      last.shown = !last.taken && (word === "else" || Boolean(read(rest)));
+      last.taken ||= last.shown;
+    } else if (word === "endif") open.pop();
+    else if (word === "set") {
+      const [name, value] = rest.split(/ = (.*)/);
+      vars[name] = read(value);
+    } else if (word) throw new Error(`a template form this test does not render: ${part}`);
+    else if (shown()) out += part.startsWith("{{") ? String(read(part.slice(2, -2))) : part;
+  }
+  assert.equal(open.length, 0);
+  return out;
 }
 
 const recipient = (contactId, extra = {}) => ({
@@ -240,13 +257,13 @@ test("each contact is one row: its contact as the id, its name as the title, tit
   const out = reviewRows(RECIPIENTS_TYPE, listData([
     recipient("c1"),
     recipient("c2", { title: "", accountName: "", accountId: "acc-2" }),
-    recipient("c3", { name: "  ", title: null, email: "", accountName: null, accountId: "" }),
+    recipient("c3", { name: "  ", title: null, accountName: null, accountId: "" }),
   ]));
   assert.equal(out.verdict, "ok");
   assert.deepEqual(out.rows, [
     { id: "c1", title: "Name c1", detail: "CTO · c1@example.com · Company c1" },
     { id: "c2", title: "Name c2", detail: "c2@example.com · acc-2" },
-    { id: "c3", title: "c3" },
+    { id: "c3", title: "c3", detail: "c3@example.com" },
   ]);
   assert.equal(branchOf(refs.review_rows_branch, out.verdict), "ok");
 });
@@ -266,7 +283,7 @@ test("a row without a contact is not offered, and a contact on several rows is o
 });
 
 test("a list with no contact to offer goes on without the review and keeps everyone", () => {
-  for (const rows of [[], [recipient(""), { name: "No contact" }]]) {
+  for (const rows of [[], [recipient(""), { name: "No contact", email: "x@example.com" }]]) {
     const out = reviewRows(RECIPIENTS_TYPE, listData(rows));
     assert.equal(out.verdict, "none");
     assert.deepEqual(out.rows, []);
@@ -395,13 +412,14 @@ test("leaving out a contact removes all its rows; a row without a contact is kep
 });
 
 test("an answer that cannot be read, or ticks a recipient not offered, ends the run before anything is written", () => {
-  const data = listData([recipient("c1"), recipient("c2"), { name: "No contact" }]);
+  const data = listData([recipient("c1"), recipient("c2"), recipient("c3", { email: "" })]);
   const cases = [
     [applyPick(data, ""), SENTENCES.answerUnread],
     [applyPick(data, "not json"), SENTENCES.answerUnread],
     [applyPick(data, JSON.stringify({ selected: "c1" })), SENTENCES.answerUnread],
     [applyPick(data, JSON.stringify({ selected: [{ title: "Name c1" }] })), SENTENCES.answerUnread],
     [applyPick(data, answer("c9")), SENTENCES.notOffered],
+    [applyPick(data, answer("c3")), SENTENCES.notOffered],
     [applyPick(null, answer("c1")), SENTENCES.listGone],
   ];
   for (const [out, sentence] of cases) {
@@ -428,6 +446,58 @@ test("without the review, the answer's check never answers a write", () => {
     }
   }
   assert.equal(dataEdge("review_rows", "verdict", "apply_wrap", "review"), 1);
+});
+
+// ---- contacts without an email address (cinatra-ai/cinatra#7973) ----
+
+const noMail = ["", "  \u00a0", null, undefined, 7].map((email, i) => recipient(`n${i}`, { email }));
+
+test("a contact without an email address is not offered", () => {
+  const out = reviewRows(RECIPIENTS_TYPE, listData([noMail[0], recipient("c1"), ...noMail.slice(1), recipient("c2")]));
+  assert.equal(out.verdict, "ok");
+  assert.deepEqual(out.rows.map((r) => r.id), ["c1", "c2"]);
+  assert.equal(reviewRows(RECIPIENTS_TYPE, listData(noMail)).verdict, "none", "nobody is left to offer");
+  // Contacts without an address do not count towards the bound of the screen.
+  const atCap = Array.from({ length: ROW_CAP }, (_, i) => recipient(`c${i}`));
+  assert.equal(reviewRows(RECIPIENTS_TYPE, listData([...atCap, ...noMail])).verdict, "ok");
+  const over = reviewRows(RECIPIENTS_TYPE, listData([...atCap, recipient("one-more"), ...noMail]));
+  assert.deepEqual([over.verdict, over.overCount], ["over", ROW_CAP + 1]);
+});
+
+test("a contact without an email address is left out of the saved list, with and without the review", () => {
+  const [c1, c2] = [recipient("c1"), recipient("c2")];
+  const data = listData([noMail[0], c1, ...noMail.slice(1), c2]);
+  for (const [review, userResponse, kept] of [
+    ["ok", answer(), [c1, c2]], ["ok", answer("c1"), [c2]], ["over", "", [c1, c2]], ["none", "", [c1, c2]],
+  ]) {
+    const out = applyPick(data, userResponse, review);
+    assert.equal(out.verdict, "ok", review);
+    assert.deepEqual(out.kept, kept);
+    assert.deepEqual(JSON.parse(out.patch), { confirmedRecipients: kept, recipientCount: kept.length });
+    assert.equal(out.keptCount, kept.length);
+    assert.equal(out.noEmailCount, noMail.length);
+  }
+  assert.equal(applyPick(listData([c1, c2]), answer("c1")).noEmailCount, 0, "a ticked contact is not counted");
+});
+
+test("the closing message says how many contacts had no email address", () => {
+  assert.equal(dataEdge("apply_pick", "noEmailCount", "selection_summary", "noEmailCount"), 1);
+  for (const [values, text] of [
+    [{ recipientCount: 12, proposedCount: 15, noEmailCount: 3 },
+      "3 contacts have no email address and were left out. 12 recipients were confirmed for the campaign."],
+    [{ recipientCount: 12, proposedCount: 13, noEmailCount: 1 },
+      "1 contact has no email address and was left out. 12 recipients were confirmed for the campaign."],
+    [{ recipientCount: 0, proposedCount: 3, noEmailCount: 3 },
+      "No recipients were confirmed: none of the 3 contacts has an email address."],
+    [{ recipientCount: 0, proposedCount: 1, noEmailCount: 1 },
+      "No recipients were confirmed: the contact has no email address."],
+    [{ recipientCount: 0, proposedCount: 5, noEmailCount: 3 },
+      "3 contacts have no email address and were left out. No recipients were confirmed: all 2 proposed recipients were removed in the review."],
+    [{ recipientCount: 0, proposedCount: 2 },
+      "No recipients were confirmed: all 2 proposed recipients were removed in the review."],
+    [{ recipientCount: 0, proposedCount: 0 },
+      "No recipients were selected: the list you picked could not be read, was larger than the recipient limit, or held no contact with a name and a company, so nothing was added to the campaign."],
+  ]) assert.equal(renderSummary(values), text);
 });
 
 // ---- the write ----
