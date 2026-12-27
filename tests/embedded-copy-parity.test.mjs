@@ -302,10 +302,11 @@ test("(7) every data edge of the copy is a data edge of this flow, but the edges
  */
 const REPLACED_CONTROL_EDGES = {
   // The copy's review goes straight to its end; this flow's review goes on to
-  // the check of its answer, the write of the kept recipients, its closing
+  // the version and answer checks, the write of the kept recipients, its closing
   // sentence and end (cinatra-ai/cinatra#5291).
   "approval_gate -> end": [
-    "approval_gate -> apply_wrap",
+    "approval_gate -> read_recipients_again",
+    "read_recipients_again -> apply_wrap",
     "apply_wrap -> apply_pick",
     "apply_pick -> apply_branch",
     "apply_branch[ok] -> apply",
