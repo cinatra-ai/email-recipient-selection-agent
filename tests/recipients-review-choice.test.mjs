@@ -116,9 +116,9 @@ const dataEdge = (from, output, to, input) =>
       e.destination_input === input,
   ).length;
 
-/** The closing message as the runtime renders it: comments, `set`, `if`/`elif`/`else` and `{{ }}` of its inputs. */
+/** The closing message as the runtime renders it: comments, `if`/`elif`/`else` and `{{ }}` of its inputs. */
 function renderSummary(values) {
-  const vars = { overCount: 0, reviewCap: 0, noEmailCount: 0, ...values };
+  const vars = { overCount: 0, reviewCap: 0, noEmailCount: 0, mailCount: 0, ...values };
   const js = (text) => text.replace(/\bnot\b/g, "!").replace(/\band\b/g, "&&");
   const read = (text) => Function(...Object.keys(vars), `return (${js(text)});`)(...Object.values(vars));
   let out = "";
@@ -135,10 +135,7 @@ function renderSummary(values) {
       last.shown = !last.taken && (word === "else" || Boolean(read(rest)));
       last.taken ||= last.shown;
     } else if (word === "endif") open.pop();
-    else if (word === "set") {
-      const [name, value] = rest.split(/ = (.*)/);
-      vars[name] = read(value);
-    } else if (word) throw new Error(`a template form this test does not render: ${part}`);
+    else if (word) throw new Error(`a template form this test does not render: ${part}`);
     else if (shown()) out += part.startsWith("{{") ? String(read(part.slice(2, -2))) : part;
   }
   assert.equal(open.length, 0);
@@ -475,25 +472,25 @@ test("a contact without an email address is left out of the saved list, with and
     assert.deepEqual(out.kept, kept);
     assert.deepEqual(JSON.parse(out.patch), { confirmedRecipients: kept, recipientCount: kept.length });
     assert.equal(out.keptCount, kept.length);
-    assert.equal(out.noEmailCount, noMail.length);
+    assert.deepEqual([out.noEmailCount, out.mailCount], [noMail.length, 2]);
   }
   assert.equal(applyPick(listData([c1, c2]), answer("c1")).noEmailCount, 0, "a ticked contact is not counted");
 });
 
 test("the closing message says how many contacts had no email address", () => {
-  assert.equal(dataEdge("apply_pick", "noEmailCount", "selection_summary", "noEmailCount"), 1);
+  for (const count of ["noEmailCount", "mailCount"]) assert.equal(dataEdge("apply_pick", count, "selection_summary", count), 1);
   for (const [values, text] of [
-    [{ recipientCount: 12, proposedCount: 15, noEmailCount: 3 },
+    [{ recipientCount: 12, proposedCount: 15, noEmailCount: 3, mailCount: 12 },
       "3 contacts have no email address and were left out. 12 recipients were confirmed for the campaign."],
-    [{ recipientCount: 12, proposedCount: 13, noEmailCount: 1 },
+    [{ recipientCount: 12, proposedCount: 13, noEmailCount: 1, mailCount: 12 },
       "1 contact has no email address and was left out. 12 recipients were confirmed for the campaign."],
     [{ recipientCount: 0, proposedCount: 3, noEmailCount: 3 },
       "No recipients were confirmed: none of the 3 contacts has an email address."],
     [{ recipientCount: 0, proposedCount: 1, noEmailCount: 1 },
       "No recipients were confirmed: the contact has no email address."],
-    [{ recipientCount: 0, proposedCount: 5, noEmailCount: 3 },
+    [{ recipientCount: 0, proposedCount: 5, noEmailCount: 3, mailCount: 2 },
       "3 contacts have no email address and were left out. No recipients were confirmed: all 2 proposed recipients were removed in the review."],
-    [{ recipientCount: 0, proposedCount: 2 },
+    [{ recipientCount: 0, proposedCount: 2, mailCount: 2 },
       "No recipients were confirmed: all 2 proposed recipients were removed in the review."],
     [{ recipientCount: 0, proposedCount: 0 },
       "No recipients were selected: the list you picked could not be read, was larger than the recipient limit, or held no contact with a name and a company, so nothing was added to the campaign."],

@@ -130,6 +130,7 @@ test("(19) an empty or failed selection ends in plain language", () => {
     { title: "overCount", type: "integer", default: 0 },
     { title: "reviewCap", type: "integer", default: 0 },
     { title: "noEmailCount", type: "integer", default: 0 },
+    { title: "mailCount", type: "integer", default: 0 },
   ]);
   assert.equal(countDataEdges("apply_pick.keptCount", "selection_summary.recipientCount"), 1);
   assert.equal(countDataEdges("generate.recipientCount", "selection_summary.proposedCount"), 1);
