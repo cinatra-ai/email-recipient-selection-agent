@@ -160,6 +160,13 @@ const listData = (rows) => ({
 });
 const answer = (...ids) => JSON.stringify({ selected: ids.map((id) => ({ id, title: `Name ${id}` })) });
 
+/** The stored answer the host resumes a step with when files were attached to it (cinatra-ai/cinatra#7570). */
+const withFile = (text) =>
+  JSON.stringify({
+    text,
+    attachments: [{ artifactId: "file-1", representationRevisionId: "file-rev-1", digest: "sha256:0", mime: "text/plain", originKind: "upload" }],
+  });
+
 // ---- the declaration ----
 
 test("the review declares a choice with exactly the keys the application reads", () => {
@@ -397,6 +404,20 @@ test("the ticked contacts are left out of what is written, the others kept whole
   const all = applyPick(listData(rows), answer("c1", "c2", "c3", "c4"));
   assert.deepEqual(JSON.parse(all.patch), { confirmedRecipients: [], recipientCount: 0 });
   assert.equal(all.keptCount, 0);
+});
+
+// red-first-pin: a tick sent with an attached file ended the run as an answer that could not be read (cinatra-ai/cinatra#7570)
+test("a review answered with an attached file is applied as the same answer without it", () => {
+  const data = listData([recipient("c1"), recipient("c2"), recipient("c3")]);
+  for (const [ids, verdict] of [[["c2"], "ok"], [[], "unchanged"], [["c9"], "refused"]]) {
+    const out = applyPick(data, withFile(answer(...ids)));
+    assert.equal(out.verdict, verdict);
+    assert.deepEqual(out, applyPick(data, answer(...ids)));
+  }
+  // Another object is no answer with files: it is refused as before.
+  const odd = applyPick(data, JSON.stringify({ text: answer("c2"), attachments: [], more: 1 }));
+  assert.equal(odd.sentence, SENTENCES.answerUnread);
+  assert.equal(odd.patch, "{}");
 });
 
 test("leaving out a contact removes all its rows; a row without a contact is kept", () => {
