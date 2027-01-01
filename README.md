@@ -19,4 +19,5 @@ Resolves one or more saved CRM contacts lists into the confirmed recipient pool 
 - Enforce a configurable maximum-recipients cap on the ticked lists' total and block the run if it is exceeded
 - Expand each contact to include name, title, email, and parent account name
 - Skip stale list references without aborting the run
+- Leave out contacts without an email address and say how many
 - Present the final recipient set for human review and approval before drafting begins
